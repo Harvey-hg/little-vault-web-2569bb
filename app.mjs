@@ -1,5 +1,6 @@
 import * as C from './core.mjs'
-import {scan} from './scan.mjs'
+import {scan,testReader} from './scan.mjs'
+import {state as readerState,onReader,prepareReader,importReader} from './reader.mjs'
 const $=s=>document.querySelector(s),root=$('#root'),sheet=$('#sheet'),key='vault:book:1'
 const esc=v=>String(v??'').replace(/[<>"'&]/g,k=>({'<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','&':'&amp;'}[k]))
 const I=(n,size=20)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[n]||icons.wallet}</svg>`
@@ -172,9 +173,10 @@ async function parseBill(text){
 }
 async function importPics(files,isAsset){
  if(!files.length||busy)return
+ if(testCtrl){toast('示例图正在识别，请稍后再试');return}
  busy=true
  const ctrl=new AbortController()
- pop('本机识别中',hint('正在使用本机识别组件。图片不会上传。')+'<p id="progress">正在准备…</p>')
+ pop('本机识别中',hint('图片只在本机处理。下载慢时可关闭窗口，从首页右上角导入识别包。')+'<p id="progress">正在准备…</p>')
  const marker=$('#progress')
  const observer=new MutationObserver(()=>{if(!marker.isConnected)ctrl.abort()})
  observer.observe(sheet,{childList:true})
@@ -194,7 +196,7 @@ async function importPics(files,isAsset){
  batch.push(row);if(!a)failed++
  },s=>marker.textContent=s,ctrl.signal)
  if(isAsset&&marker.isConnected){notice=[skipped?'已跳过 '+skipped+' 张重复截图。':'',failed?failed+' 张需要手填金额。':'','若同名同额属于不同账户，可手动补入。'].join('');stock()}
- }catch(err){if(marker.isConnected){const msg='识别组件或图片读取失败，请联网重试，也可手动填写或粘贴文字。';if(isAsset){notice=msg;hashes.clear();stock()}else edit({warning:msg})}}
+ }catch(err){if(marker.isConnected){const msg=readerState().basic?'识别启动或图片读取失败。请点首页右上角的「测试截图识别」，或换一张清晰的截图。':'截图识别包未下载完。请点首页右上角继续下载或从文件导入识别包。';if(isAsset){notice=msg;hashes.clear();stock()}else edit({warning:msg})}}
  finally{observer.disconnect();busy=false}
 }
 async function fetchRate(i,el){
@@ -261,7 +263,9 @@ async function action(a,v,el){
  case 'go':page=v;search='';filter='全部';mode='月';setPeriod(C.date());window.scrollTo(0,0);break
  case 'settings':settings();break
  case 'offline':offlineInfo();break
- case 'retryOffline':await prepareOffline();break
+ case 'retryOffline':prepareOffline(true);break
+ case 'importReader':$('#readerFile').click();break
+ case 'testReader':await checkScan();break
  case 'hide':commit(n=>n.hidden=!n.hidden);close();break
  case 'help':help();break
  case 'stock':batch=[];stamp=C.now();hashes=new Set();notice='';stock();break
@@ -323,6 +327,7 @@ document.addEventListener('change',({target:t})=>{
  if(t.type==='file'){
  const files=[...t.files];t.value=''
  if(!files.length)return
+ if(t.id==='readerFile'){fileImport(files[0]);return}
  if(t.id==='restore'){restoreFile=files[0];pop('恢复加密备份',hint(esc(restoreFile.name))+field('备份密码','pw','','password','autocomplete="off"'),'unseal','解密并检查')}
  else importPics(files,t.id==='pick')
  }
@@ -336,43 +341,73 @@ document.addEventListener('change',({target:t})=>{
  }
 })
 window.addEventListener('storage',e=>{if(e.key===key||!e.key){if(sheet.open)toast('另一窗口已更新账本，请刷新后再操作');else location.reload()}})
-let offlineState='准备离线版…',refreshID=0
-function updateOffline(label){
- offlineState=label
- for(const field of document.querySelectorAll('[data-offline]'))field.textContent=label
+let offlineState='检查离线文件…',shellState='检查中',ocr=readerState(),shellSeq=0,readerTest='',testCtrl
+const updateText=(selector,label)=>{for(const el of document.querySelectorAll(selector))el.textContent=label}
+function showOffline(){
+ const shellOK=shellState==='可离线使用'
+ offlineState=ocr.inMemory?'识别仅本次可用':ocr.importing?'正在导入识别包':ocr.all&&shellOK?'离线已就绪':ocr.basic?'截图识别可用':ocr.loading?'识别下载 '+ocr.percent+'%':ocr.notice?'识别下载暂停':'检查离线文件…'
+ updateText('[data-offline]',offlineState)
+ updateText('[data-shell]',shellState)
+ updateText('[data-cn]',ocr.basic?(ocr.inMemory?'仅本次可用':'已就绪'):ocr.loading?'准备中':'待下载')
+ updateText('[data-en]',ocr.all?(ocr.inMemory?'仅本次可用':'已就绪'):ocr.loading?'准备中':'待下载')
+ updateText('[data-transfer]',ocr.importing?'校验并保存中…':(ocr.bytes/1e6).toFixed(2)+' / '+(ocr.total/1e6).toFixed(2)+' MB · '+ocr.percent+'%')
+ const meter=$('#readerMeter');if(meter)meter.value=ocr.percent
+ updateText('[data-reader-note]',ocr.inMemory?'手机未能保存识别文件。请检查可用空间，避免使用无痕浏览。本次打开仍可识别。':ocr.notice?ocr.notice+' 已保留下载进度，可继续下载或直接导入识别包。':ocr.all?'识别文件已校验。可用示例图测试，测试不会写入账本。':ocr.basic?'中文和金额已能识别。英文增强下载期间也可使用。':'先下载中文和金额识别，再补充英文。请保持页面在前台。')
+ updateText('[data-test]',readerTest)
+ const test=$('[data-a="testReader"]');if(test)test.disabled=!ocr.basic||!!testCtrl||busy
+ const more=$('[data-a="retryOffline"]');if(more)more.textContent=ocr.all?'重新检查离线状态':ocr.loading?'重新连接':'继续下载'
 }
-async function prepareOffline(){
- const seq=++refreshID
- const sw=navigator.serviceWorker
- if(!sw||!window.isSecureContext){updateOffline('离线功能不可用');return}
- updateOffline('准备离线版…')
- let timer
- try{
- const timed=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),90000)})
- const setup=async()=>{
- const reg=await sw.getRegistration('./')||await sw.register('./sw.js',{updateViaCache:'none'})
- if(reg.active&&!reg.installing)reg.update().catch(()=>{})
- await sw.ready
- if(!sw.controller)await new Promise(done=>{
- const onControl=()=>{if(sw.controller){sw.removeEventListener('controllerchange',onControl);done()}}
- sw.addEventListener('controllerchange',onControl);onControl()
- })
- const channel=new MessageChannel()
- const answer=new Promise(resolve=>channel.port1.onmessage=e=>{channel.port1.close();resolve(e.data)})
- sw.controller.postMessage('prepare-vault',[channel.port2])
- return answer
+function prepareShell(force=false){
+ const sw=navigator.serviceWorker,id=++shellSeq
+ if(!sw||!window.isSecureContext){shellState='请使用 Safari 正常窗口';showOffline();return}
+ shellState='检查中';showOffline()
+ let done=false
+ function finish(text){
+  if(done||id!==shellSeq)return
+  done=true;clearTimeout(timer);shellState=text;showOffline()
  }
- const result=await Promise.race([setup(),timed])
- if(seq===refreshID)updateOffline(result?.ok?'离线已就绪':'离线准备未完成')
- }catch{if(seq===refreshID)updateOffline('离线准备未完成')}
- finally{clearTimeout(timer)}
+ const timer=setTimeout(()=>finish('未完成，点下方重新检查'),45000)
+ async function setup(){
+  const scope=new URL('./',location.href).href
+  let reg=await sw.getRegistration(scope)
+  if(!reg||reg.scope!==scope||(!reg.active&&!reg.installing))reg=await sw.register('./sw.js',{updateViaCache:'none'})
+  if(force||reg.active&&!reg.installing)reg.update().catch(()=>{})
+  if(!sw.controller)await sw.ready
+  if(!sw.controller||done||id!==shellSeq)return
+  const ch=new MessageChannel()
+  ch.port1.onmessage=e=>{ch.port1.close();finish(e.data?.ok?'可离线使用':'请关闭后重新打开')}
+  sw.controller.postMessage('vault-status',[ch.port2])
+ }
+ setup().catch(()=>finish('未完成，请联网重试'))
+}
+function prepareOffline(force=false){
+ prepareShell(force)
+ prepareReader(force)
 }
 function offlineInfo(){
- pop('离线使用','<h3 data-offline>'+offlineState+'</h3>'+hint('首次使用会下载约 12 MB 的网页和中英文截图识别组件。请在有网络时添加到主屏幕，再从主屏幕图标打开，等待显示「离线已就绪」。')+'<p>准备完成后，断网也能记账、盘点、识别截图、查看统计和手动备份。获取最新汇率需要联网，也可以手填。</p>'+hint('请固定从同一个主屏幕图标打开。更换网址或浏览器不会自动迁移账本。系统可能清理缓存，请定期导出加密备份。'),'retryOffline','重新检查离线文件')
+ pop('离线与截图识别','<div class="offlineRows"><div class="between">账本页面<b data-shell></b></div><div class="between">中文及金额识别<b data-cn></b></div><div class="between">英文增强<b data-en></b></div></div><div><div class="between"><b>识别包</b><small data-transfer></small></div><progress id="readerMeter" max="100"></progress></div><p class="hint" data-reader-note></p>'+btn('testReader','测试截图识别','scan-text','','soft full')+'<small data-test role="status"></small>'+btn('importReader','从文件导入识别包','file-up','','soft full')+'<small>下载困难时，可将 Mac 上的「小金库截图识别包.vocr」隔空投送并存到「文件」，再从这里导入。识别包不含账本。请固定从同一个主屏幕图标打开。</small>','retryOffline','继续下载')
+ showOffline()
 }
-if('serviceWorker' in navigator){
- navigator.serviceWorker.addEventListener('controllerchange',prepareOffline)
- window.addEventListener('online',()=>{if(offlineState!=='离线已就绪')prepareOffline()})
+async function fileImport(file){
+ try{
+  await importReader(file)
+  readerTest=readerState().inMemory?'识别包本次可用，未写入本机。':'已导入。可以断网测试识别。'
+ }catch(e){readerTest=e.message}
+ showOffline()
 }
+async function checkScan(){
+ if(testCtrl||busy)return
+ testCtrl=new AbortController()
+ readerTest='正在生成测试图…';showOffline()
+ try{
+  const ok=await testReader(s=>{readerTest=s;showOffline()},testCtrl.signal)
+  readerTest=ok?'测试通过，已识别示例金额 ¥12,345.67。':'未能读出示例金额，请重试。'
+ }catch{readerTest='识别未能启动，请关闭其他网页并重试。'}
+ finally{testCtrl=null;showOffline()}
+}
+if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('controllerchange',()=>prepareShell())
+window.addEventListener('online',()=>{if(!ocr.all||shellState!=='可离线使用')prepareOffline()})
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!ocr.all&&!ocr.loading&&navigator.onLine)prepareReader()})
+onReader(s=>{ocr=s;showOffline()})
 render()
 prepareOffline()

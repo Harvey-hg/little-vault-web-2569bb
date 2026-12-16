@@ -1,0 +1,34 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>小金库 · 更新离线识别</title>
+<style>body{font:16px/1.7 -apple-system,BlinkMacSystemFont,sans-serif;color:#153f36;background:#f4f7f5;margin:0;padding:6vw}main{margin:9vh auto 0;max-width:390px;border-radius:22px;background:white;padding:25px;box-shadow:0 6px 25px #153f360c}h1{font-size:23px;margin:0}p{color:#516b63}button,a{font:inherit;cursor:pointer;background:#106650;color:white;border:0;text-decoration:none;padding:11px 19px;border-radius:12px;display:inline-block}button[hidden],a[hidden]{display:none}small{display:block;color:#6b7b76;margin-top:18px}</style></head>
+<body><main><h1>更新小金库</h1><p id="status" role="status">正在更新离线识别功能，请保持页面打开。</p><button id="retry" hidden>重新检查</button> <a id="home" href="./" hidden>打开小金库</a><small>只更新网页文件，保留本机账本。若平常从主屏幕打开，请在更新后也从原图标进入。</small></main>
+<script>
+const statusText=document.querySelector('#status'),retry=document.querySelector('#retry'),home=document.querySelector('#home')
+let current=0
+function check(worker){
+ return new Promise(resolve=>{
+  const ch=new MessageChannel(),end=x=>{clearTimeout(timer);ch.port1.close();resolve(x)}
+  const timer=setTimeout(()=>end(false),1400)
+  ch.port1.onmessage=e=>end(e.data?.ok&&e.data.version==='vault-offline-20261216.3')
+  worker.postMessage('vault-status',[ch.port2])
+ })
+}
+async function repair(){
+ const id=++current
+ retry.hidden=home.hidden=true
+ statusText.textContent='正在更新离线识别功能，请保持页面打开。'
+ const fail=()=>{if(id!==current)return;statusText.textContent='更新尚未完成。请切换网络后重试，原有账本不受影响。';home.hidden=retry.hidden=false}
+ const timer=setTimeout(fail,45000)
+ try{
+  const reg=await navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'})
+  if(!reg.installing)reg.update().catch(()=>{})
+  for(let i=0;i<50&&id===current;i++){
+   if(reg.active&&await check(reg.active)){
+    clearTimeout(timer);statusText.textContent='网页已更新。打开小金库，点右上角查看截图识别进度。';home.hidden=false;retry.hidden=true;return
+   }
+   await new Promise(r=>setTimeout(r,700))
+  }
+ }catch{}
+ clearTimeout(timer);fail()
+}
+retry.onclick=repair;repair()
+</script></body></html>
