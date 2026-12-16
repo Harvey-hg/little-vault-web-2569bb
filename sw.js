@@ -1,8 +1,8 @@
 // Keep account data out of the service worker. Only cache these application resources.
 const base=self.registration.scope
-const version='vault-offline-20261216.1'
+const version='vault-offline-20261216.2'
 const cacheName=version+':'+base
-const shell=['index.html','app.mjs','core.mjs','scan.mjs','style.css','icons.js','garden.svg','manifest.webmanifest','icon.png']
+const shell=['./','app.mjs','core.mjs','scan.mjs','style.css','icons.js','garden.svg','manifest.webmanifest','icon.png']
 const ocr=['ocr/tesseract.min.js','ocr/worker.min.js','ocr/tesseract-core-lstm.wasm.js','ocr/chi_sim.traineddata','ocr/eng.traineddata']
 const all=[...shell,...ocr]
 const urls=all.map(x=>new URL(x,base).href)
@@ -13,7 +13,7 @@ function key(request){
  if(request.method!=='GET')return
  const u=new URL(request.url)
  u.search='';u.hash=''
- if(u.href===base||u.href===home)return home
+ if(u.href===base||u.href===new URL('index.html',base).href)return home
  if(known.has(u.href))return u.href
 }
 async function download(c,url){
